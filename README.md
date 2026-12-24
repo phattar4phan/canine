@@ -1,7 +1,9 @@
 ## Project
-This is "breedit" basically "breed-it", the project is about classifying dog breeds using Stanford Dogs Dataset.
+This is "Canine", the project is about classifying dog breeds using Stanford Dogs Dataset.
 
-The whole project is related to animals and have no sensitive content and will be use in tailon.hackclub.com only.
+I chose Standford Dogs because it has ~20k images of 120 different breeds of dog. That's very convenience, it elimated every problems I thought about in my head about preparing the dataset.
+
+This is experimental btw. It should be fun to test its accuracy.
 
 ## Dataset
 Following https://vision.stanford.edu/aditya86/ImageNetDogs/:

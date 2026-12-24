@@ -23,6 +23,7 @@ dependencies = [
     { name = "timm" },
     { name = "torch" },
     { name = "torchvision" },
+    { name = "tqdm" },
 ]
 
 [package.dev-dependencies]
@@ -36,6 +37,7 @@ requires-dist = [
     { name = "timm", specifier = ">=1.0.32" },
     { name = "torch", specifier = ">=2.16.0" },
     { name = "torchvision", specifier = ">=0.29.2" },
+    { name = "tqdm", specifier = ">=4.70.2" },
 ]
 
 [package.metadata.requires-dev]

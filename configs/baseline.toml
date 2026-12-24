@@ -1,0 +1,80 @@
+[model]
+name = "convnextv2_tiny.fcmae_ft_in22k_in1k_384"
+pretrained = true
+num_classes = 120
+drop_rate = 0.2
+drop_path_rate = 0.1
+
+[paths]
+data = "data/"
+output = "run/"
+
+[data]
+num_workers = 4
+pin_memory = true
+
+[training]
+seed = 42
+effective_batch_size = 32
+classifier_peak_lr = 5e-4
+weight_decay = 0.05
+label_smoothing = 0.05
+ema_decay = 0.999
+grad_clip = 1.0
+precision = "bf16"
+early_stopping_patience = 15
+checkpoint_metric = "val_top1"
+
+[mixing]
+probability = 0.5
+mixup_alpha = 0.2
+cutmix_alpha = 0.5
+
+[augmentation]
+crop_scale_min = 0.7
+crop_scale_max = 1.0
+horizontal_flip_p = 0.5
+color_jitter = 0.15
+randaugment_num_ops = 2 # RandAugment num operations
+randaugment_magnitude = 7 # RandAugment magnitude
+random_erasing_p = 0.15
+
+[evaluation]
+image_size = 384
+
+[[phases]]
+name = "warmup"
+start_epoch = 1
+end_epoch = 5
+image_size = 224
+batch_size = 4
+lr_backbone_start = 0.0
+lr_backbone_end = 5e-5
+
+[[phases]]
+name = "main"
+start_epoch = 6
+end_epoch = 60
+image_size = 224
+batch_size = 4
+lr_backbone_start = 5e-5
+lr_backbone_end = 1e-5
+
+[[phases]]
+name = "high_resolution"
+start_epoch = 61
+end_epoch = 90
+image_size = 384
+batch_size = 2
+lr_backbone_start = 1e-5
+lr_backbone_end = 1e-6
+
+[[phases]]
+name = "refinement"
+enabled = false
+start_epoch = 91
+end_epoch = 100
+image_size = 384
+batch_size = 2
+lr_backbone_start = 1e-6
+lr_backbone_end = 1e-6

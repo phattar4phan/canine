@@ -1,7 +1,10 @@
+import math
 import tomllib
 from dataclasses import dataclass
+from itertools import pairwise
 from pathlib import Path
 from typing import Any
+
 
 @dataclass(frozen=True)
 class ModelConfig:
@@ -10,6 +13,7 @@ class ModelConfig:
     num_classes: int
     drop_rate: float
     drop_path_rate: float
+    imagenet_head: bool = False
 
 @dataclass(frozen=True)
 class PathsConfig:
@@ -20,6 +24,8 @@ class PathsConfig:
 class DataConfig:
     num_workers: int
     pin_memory: bool
+    split_seed: int = 42
+    manifest: Path = Path("manifests/train.csv")
 
 @dataclass(frozen=True)
 class TrainingConfig:
@@ -33,6 +39,8 @@ class TrainingConfig:
     precision: str
     early_stopping_patience: int
     checkpoint_metric: str
+    backbone_weight_decay: float = 0.05
+    l2_sp: float = 0.0
 
 @dataclass(frozen=True)
 class MixingConfig:
@@ -53,6 +61,7 @@ class AugmentationConfig:
 @dataclass(frozen=True)
 class EvaluationConfig:
     image_size: int
+    crop_mode: str = "center"
 
 @dataclass(frozen=True)
 class PhaseConfig:
@@ -87,7 +96,7 @@ class Config:
 def _section(raw: dict[str, Any], name: str) -> dict[str, Any]:
     section = raw.get(name)
     if not isinstance(section, dict):
-        raise ValueError(f'missing or invalid [{name}] table in config')
+        raise TypeError(f'missing or invalid [{name}] table in config')
     return section
 
 def _value(section: dict[str, Any], key: str, section_name: str) -> Any:
@@ -103,6 +112,17 @@ def _validate(config: Config) -> None:
         raise ValueError('model.drop_path_rate must be in [0, 1]')
     
     training = config.training
+    if not isinstance(config.model.imagenet_head, bool):
+        raise TypeError("model.imagenet_head must be boolean")
+    if config.model.imagenet_head and not config.model.pretrained:
+        raise ValueError("imagenet_head requires pretrained weights")
+    if config.evaluation.crop_mode not in {"center", "squash"}:
+        raise ValueError("evaluation.crop_mode must be center or squash")
+    if type(config.data.split_seed) is not int or training.early_stopping_patience < 0:
+        raise ValueError("invalid split_seed or early_stopping_patience")
+    for value in (training.backbone_weight_decay, training.l2_sp):
+        if not math.isfinite(value) or value < 0:
+            raise ValueError("backbone_weight_decay and l2_sp must be finite and nonnegative")
     if training.effective_batch_size <= 0:
         raise ValueError('training.effective_batch_size must be positive')
     if training.classifier_peak_lr <= 0:
@@ -137,8 +157,7 @@ def _validate(config: Config) -> None:
     if not any(phase.enabled for phase in config.phases):
         raise ValueError('at least one phase must be enabled')
 
-    ordered = sorted(config.phases, key=lambda phase: phase.start_epoch)
-    for previous, current in zip(ordered, ordered[1:]):
+    for previous, current in pairwise(config.phases):
         if current.start_epoch != previous.end_epoch + 1:
             raise ValueError(
                 f"{previous.name!r} ends at {previous.end_epoch}, {current.name!r} starts at {current.start_epoch}"
@@ -192,6 +211,7 @@ def load_config(path: str | Path) -> Config:
             num_classes=_value(model, "num_classes", "model"),
             drop_rate=_value(model, "drop_rate", "model"),
             drop_path_rate=_value(model, "drop_path_rate", "model"),
+            imagenet_head=model.get("imagenet_head", False),
         ),
         paths=PathsConfig(
             data=Path(str(_value(paths, "data", "paths"))),
@@ -200,12 +220,16 @@ def load_config(path: str | Path) -> Config:
         data=DataConfig(
             num_workers=_value(data, "num_workers", "data"),
             pin_memory=bool(_value(data, "pin_memory", "data")),
+            split_seed=data.get("split_seed", _value(training, "seed", "training")),
+            manifest=Path(data.get("manifest", "manifests/train.csv")),
         ),
         training=TrainingConfig(
             seed=_value(training, "seed", "training"),
             effective_batch_size=_value(training, "effective_batch_size", "training"),
             classifier_peak_lr=_value(training, "classifier_peak_lr", "training"),
             weight_decay=_value(training, "weight_decay", "training"),
+            backbone_weight_decay=training.get("backbone_weight_decay", _value(training, "weight_decay", "training")),
+            l2_sp=training.get("l2_sp", 0.0),
             label_smoothing=_value(training, "label_smoothing", "training"),
             ema_decay=_value(training, "ema_decay", "training"),
             grad_clip=_value(training, "grad_clip", "training"),
@@ -235,6 +259,7 @@ def load_config(path: str | Path) -> Config:
         ),
         evaluation=EvaluationConfig(
             image_size=_value(evaluation, "image_size", "evaluation"),
+            crop_mode=evaluation.get("crop_mode", "center"),
         ),
         phases=phases,
     )

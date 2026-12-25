@@ -54,7 +54,7 @@ lr_backbone_end = 5e-5
 [[phases]]
 name = "main"
 start_epoch = 6
-end_epoch = 60
+end_epoch = 40
 image_size = 224
 batch_size = 4
 lr_backbone_start = 5e-5
@@ -62,8 +62,8 @@ lr_backbone_end = 1e-5
 
 [[phases]]
 name = "high_resolution"
-start_epoch = 61
-end_epoch = 90
+start_epoch = 41
+end_epoch = 60
 image_size = 384
 batch_size = 2
 lr_backbone_start = 1e-5
@@ -72,8 +72,8 @@ lr_backbone_end = 1e-6
 [[phases]]
 name = "refinement"
 enabled = false
-start_epoch = 91
-end_epoch = 100
+start_epoch = 61
+end_epoch = 70
 image_size = 384
 batch_size = 2
 lr_backbone_start = 1e-6

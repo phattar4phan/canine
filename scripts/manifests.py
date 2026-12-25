@@ -1,13 +1,34 @@
 import csv
+import hashlib
+from collections import Counter, defaultdict
 from pathlib import Path
 
 import numpy as np
+from PIL import Image
 from scipy.io import loadmat
 
 DATA_DIR = Path("data")
 TRAIN_LIST = DATA_DIR / "train_list.mat"
 OUTPUT = Path("manifests/train.csv")
 CLASSES_OUTPUT = Path("manifests/classes.txt")
+AUDITED = OUTPUT.with_name("train_clean.csv")
+
+
+def audit(entries: list[str], labels: list[int]) -> list[tuple[str, int]]:
+    groups = defaultdict(list)
+    for entry, label in sorted(zip(entries, labels, strict=True)):
+        path = DATA_DIR / "Images" / entry
+        with Image.open(path) as image:
+            image.load()
+        groups[hashlib.sha256(path.read_bytes()).digest()].append((entry, label))
+    clean = []
+    for group in groups.values():
+        conflict = len({label for _, label in group}) > 1
+        if len(group) > 1:
+            print("conflicting labels" if conflict else "duplicate", group)
+        if not conflict:
+            clean.append(group[0])
+    return clean
 
 def _text(value) -> str:
     if isinstance(value, np.ndarray):
@@ -50,7 +71,15 @@ def main() -> None:
     if missing:
         raise ValueError(f"{len(missing)} images missing, first: {missing[:3]}")
 
+    if len(folders) != 120 or set(Counter(labels).values()) != {100}:
+        raise ValueError("Expected 120 breeds with 100 official training examples each")
+    clean = audit(entries, labels)
     OUTPUT.parent.mkdir(parents=True, exist_ok=True)
+    with AUDITED.open("w", newline="") as file:
+        writer = csv.writer(file, lineterminator="\n")
+        writer.writerow(["path", "label"])
+        writer.writerows((f"Images/{entry}", label) for entry, label in clean)
+    print(f"wrote {AUDITED} rows={len(clean)} excluded={len(entries)-len(clean)}")
     with OUTPUT.open("w", newline="") as file:
         writer = csv.writer(file)
         writer.writerow(["path", "label"])

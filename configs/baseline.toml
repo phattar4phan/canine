@@ -51,7 +51,7 @@ crop_mode = "center"
 [[phases]]
 name = "warmup"
 start_epoch = 1
-end_epoch = 3
+end_epoch = 2
 image_size = 320
 batch_size = 2
 lr_backbone_start = 1e-7
@@ -59,8 +59,8 @@ lr_backbone_end = 5e-6
 
 [[phases]]
 name = "main"
-start_epoch = 4
-end_epoch = 40
+start_epoch = 3
+end_epoch = 13
 image_size = 320
 batch_size = 2
 lr_backbone_start = 5e-6
@@ -68,8 +68,8 @@ lr_backbone_end = 5e-7
 
 [[phases]]
 name = "high_resolution"
-start_epoch = 41
-end_epoch = 60
+start_epoch = 14
+end_epoch = 20
 image_size = 384
 batch_size = 2
 lr_backbone_start = 2e-6

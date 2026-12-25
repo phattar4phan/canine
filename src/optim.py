@@ -1,6 +1,5 @@
 import torch
 
-
 def _depth(name):
     if name.startswith("head.norm."):
         return 4

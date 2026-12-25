@@ -5,7 +5,6 @@ from itertools import pairwise
 from pathlib import Path
 from typing import Any
 
-
 @dataclass(frozen=True)
 class ModelConfig:
     name: str

@@ -5,7 +5,6 @@ from torchvision import transforms
 
 from config import ModelConfig
 
-
 def count_parameters(model) -> int:
     return sum(parameter.numel() for parameter in model.parameters())
 

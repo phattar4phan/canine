@@ -2,80 +2,75 @@
 name = "convnextv2_tiny.fcmae_ft_in22k_in1k_384"
 pretrained = true
 num_classes = 120
-drop_rate = 0.2
-drop_path_rate = 0.1
+drop_rate = 0.1
+drop_path_rate = 0.05
+imagenet_head = true
 
 [paths]
 data = "data/"
-output = "run/"
+output = "run/run3/"
 
 [data]
+split_seed = 42
+manifest = "manifests/train_clean.csv"
 num_workers = 4
 pin_memory = true
 
 [training]
 seed = 42
 effective_batch_size = 32
-classifier_peak_lr = 1e-4
+classifier_peak_lr = 1e-5
+backbone_weight_decay = 0.0
+l2_sp = 1e-4
 weight_decay = 0.05
-label_smoothing = 0.05
+label_smoothing = 0.0
 ema_decay = 0.999
 grad_clip = 1.0
 precision = "bf16"
-early_stopping_patience = 15
+early_stopping_patience = 0
 checkpoint_metric = "val_top1"
 
 [mixing]
-probability = 0.5
+probability = 0.25
 mixup_alpha = 0.2
 cutmix_alpha = 0.5
 
 [augmentation]
-crop_scale_min = 0.7
+crop_scale_min = 0.65
 crop_scale_max = 1.0
 horizontal_flip_p = 0.5
-color_jitter = 0.15
+color_jitter = 0.0
 randaugment_num_ops = 2 # RandAugment num operations
-randaugment_magnitude = 7 # RandAugment magnitude
-random_erasing_p = 0.15
+randaugment_magnitude = 5 # RandAugment magnitude
+random_erasing_p = 0.1
 
 [evaluation]
 image_size = 384
+crop_mode = "center"
 
 [[phases]]
-name = "linear_probe"
+name = "warmup"
 start_epoch = 1
 end_epoch = 3
-image_size = 224
-batch_size = 4
-lr_backbone_start = 5e-5
-lr_backbone_end = 5e-5
-frozen_backbone = true
+image_size = 320
+batch_size = 2
+lr_backbone_start = 1e-7
+lr_backbone_end = 5e-6
 
 [[phases]]
 name = "main"
 start_epoch = 4
-end_epoch = 55
-image_size = 224
-batch_size = 4
-lr_backbone_start = 5e-5
-lr_backbone_end = 1e-6
+end_epoch = 40
+image_size = 320
+batch_size = 2
+lr_backbone_start = 5e-6
+lr_backbone_end = 5e-7
 
 [[phases]]
 name = "high_resolution"
-start_epoch = 56
-end_epoch = 80
+start_epoch = 41
+end_epoch = 60
 image_size = 384
 batch_size = 2
-lr_backbone_start = 3e-5
-lr_backbone_end = 1e-6
-
-[[phases]]
-name = "refinement"
-enabled = false
-start_epoch = 81
-end_epoch = 90
-image_size = 384
-batch_size = 2
-lr_backbone_start = 1e-6
-lr_backbone_end = 1e-6
+lr_backbone_start = 2e-6
+lr_backbone_end = 1e-7

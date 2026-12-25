@@ -1,5 +1,7 @@
 from torchvision import transforms
+
 from config import AugmentationConfig
+
 
 def train_transform(augmentation: AugmentationConfig, *, image_size: int, mean, std, interpolation):
     if image_size <= 0:
@@ -15,7 +17,7 @@ def train_transform(augmentation: AugmentationConfig, *, image_size: int, mean, 
         transforms.RandomErasing(p=augmentation.random_erasing_p)
     ]) # v2 give almost no benefit for this project, so stay on v1
 
-def val_transform(image_size: int, mean, std, interpolation, crop_pct: float = 1.0):
+def val_transform(image_size: int, mean, std, interpolation, crop_pct: float = 1.0, *, crop_mode: str = "center"):
     if image_size <= 0:
         raise ValueError("image_size must be positive")
     if not 0.0 < crop_pct <= 1.0:
@@ -23,7 +25,7 @@ def val_transform(image_size: int, mean, std, interpolation, crop_pct: float = 1
     resize_size = round(image_size / crop_pct)
     
     return transforms.Compose([
-        transforms.Resize(resize_size, interpolation=interpolation),
+        transforms.Resize((resize_size, resize_size) if crop_mode == "squash" else resize_size, interpolation=interpolation),
         transforms.CenterCrop(image_size),
         transforms.ToTensor(),
         transforms.Normalize(mean=mean, std=std)

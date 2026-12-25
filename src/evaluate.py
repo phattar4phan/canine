@@ -1,3 +1,4 @@
+import hashlib
 import json
 import logging
 from dataclasses import replace
@@ -7,9 +8,9 @@ import torch
 import torch.nn.functional as F
 from torch.utils.data import DataLoader
 
-from checkpoint import load_training_checkpoint
-from config import Config, load_config
-from data import DogDataset, load_manifest, splits
+from checkpoint import load_weights
+from config import load_config
+from data import DogDataset, development_split
 from metrics import (
     classification_metrics,
     expected_calibration_error,
@@ -23,9 +24,13 @@ logger = logging.getLogger(__name__)
 
 def load_evaluation_model(config, checkpoint_path, device):
     model = build_model(replace(config.model, pretrained=False)).to(device)
-    payload = load_training_checkpoint(
-        checkpoint_path, model=model, weights="ema", map_location=device
-    )
+    payload = load_weights(model, checkpoint_path, weights="ema")
+    if "manifest_sha256" in payload:
+        path = config.data.manifest
+        if (payload["manifest_sha256"] != hashlib.sha256(path.read_bytes()).hexdigest()
+                or payload["classes"] != path.with_name("classes.txt").read_text().splitlines()
+                or payload["config"]["data"]["split_seed"] != config.data.split_seed):
+            raise ValueError("Checkpoint and evaluation split or classes differ")
     model.eval()
     epoch = payload.get("epoch")
     return model, epoch if isinstance(epoch, int) else None
@@ -93,11 +98,9 @@ def main() -> None:
         std,
         interpolation,
         crop_pct,
+        crop_mode=config.evaluation.crop_mode,
     )
-    records = load_manifest(
-        Path("manifests/train.csv"), config.paths.data, config.model.num_classes
-    )
-    _, val_records = splits(records, seed=config.training.seed)
+    _, val_records, _ = development_split(config, config.data.manifest)
     batch_size = min(
         phase.batch_size for phase in config.phases if phase.enabled
     )
@@ -132,6 +135,9 @@ def main() -> None:
             {
                 "checkpoint": str(checkpoint_path),
                 "epoch": epoch,
+                "split_seed": config.data.split_seed,
+                "image_size": config.evaluation.image_size,
+                "crop_mode": config.evaluation.crop_mode,
                 "metrics": metrics,
                 "worst_classes": worst_classes,
             },

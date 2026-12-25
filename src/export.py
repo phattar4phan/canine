@@ -64,7 +64,7 @@ def main() -> None:
     save_weights_checkpoint(source_checkpoint, weights_checkpoint, weights="ema")
 
     model = build_model(replace(config.model, pretrained=False))
-    load_weights(model, weights_checkpoint, weights="model", map_location="cpu")
+    payload = load_weights(model, weights_checkpoint, weights="model", map_location="cpu")
     model.eval()
     logger.info(
         "model=%s params=%d weights=%s",
@@ -73,7 +73,8 @@ def main() -> None:
         weights_checkpoint,
     )
 
-    image_size = config.evaluation.image_size
+    evaluation = payload.get("evaluation") or {}
+    image_size = evaluation.get("image_size", config.evaluation.image_size)
     onnx_path = output_dir / "model.onnx"
     export_onnx(model, onnx_path, image_size)
 
@@ -87,8 +88,8 @@ def main() -> None:
     )
 
     mean, std, interpolation, crop_pct = checkpoint(model)
-    classes = None
-    if CLASSES_PATH.is_file():
+    classes = payload.get("classes")
+    if classes is None and CLASSES_PATH.is_file():
         classes = CLASSES_PATH.read_text().splitlines()
         if len(classes) != config.model.num_classes:
             raise ValueError(
@@ -109,6 +110,7 @@ def main() -> None:
                 "std": list(std),
                 "interpolation": interpolation.name,
                 "crop_pct": crop_pct,
+                "crop_mode": evaluation.get("crop_mode", config.evaluation.crop_mode),
                 "num_classes": config.model.num_classes,
                 "classes": classes,
                 "parity": parity,

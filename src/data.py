@@ -1,7 +1,6 @@
 import csv
 import random
 from collections import defaultdict
-from collections.abc import Callable
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
@@ -11,6 +10,7 @@ from PIL import Image
 from torch.utils.data import DataLoader, Dataset
 
 from config import Config
+
 
 @dataclass(frozen=True)
 class ImageRecord:
@@ -112,17 +112,12 @@ def build_dataloaders(train_records, val_records, *, train_transform, val_transf
     
     return train_loader, val_loader
 
-def loaders(config, manifest_path, *, train_transform, val_transform, batch_size):
+def development_split(config: Config, manifest_path: Path):
     records = load_manifest(manifest_path, config.paths.data, config.model.num_classes)
-    train_records, val_records = splits(records, seed=config.training.seed)
-    
-    return build_dataloaders(
-        train_records,
-        val_records,
-        train_transform=train_transform,
-        val_transform=val_transform,
-        batch_size=batch_size,
-        num_workers=config.data.num_workers,
-        pin_memory=config.data.pin_memory,
-        seed=config.training.seed
-    )
+    classes = manifest_path.with_name("classes.txt").read_text().splitlines()
+    if len(classes) != config.model.num_classes or any(
+        r.path.parent.name != classes[r.label] for r in records
+    ):
+        raise ValueError("Manifest labels do not match classes.txt")
+    train, val = splits(records, seed=config.data.split_seed)
+    return train, val, classes

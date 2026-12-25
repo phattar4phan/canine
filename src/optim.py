@@ -1,6 +1,9 @@
 import torch
 
+
 def _depth(name):
+    if name.startswith("head.norm."):
+        return 4
     if name.startswith("stem."):
         return 0
     if name.startswith("stages."):
@@ -8,7 +11,9 @@ def _depth(name):
     
     raise ValueError(f'unknown backbone parameters {name!r}')
 
-def build(model, *, backbone_lr, classifier_lr, weight_decay, layer_decay: float = 0.85):
+def build(model, *, backbone_lr, classifier_lr, weight_decay, backbone_weight_decay=None, layer_decay: float = 0.85):
+    if backbone_weight_decay is None:
+        backbone_weight_decay = weight_decay
     if backbone_lr < 0:
         raise ValueError("backbone_lr must be non-negative")
     if classifier_lr < 0:
@@ -27,7 +32,7 @@ def build(model, *, backbone_lr, classifier_lr, weight_decay, layer_decay: float
             continue
         name = name.removeprefix("_orig_mod.")
         decay = parameter.ndim > 1 and not name.endswith(".bias")
-        if name.startswith("head."):
+        if name.startswith("head.fc."):
             if decay:
                 classifier_decay.append(parameter)
             else:
@@ -45,7 +50,7 @@ def build(model, *, backbone_lr, classifier_lr, weight_decay, layer_decay: float
                 groups.append({
                     "params": params,
                     "lr": backbone_lr * scale,
-                    "weight_decay": weight_decay if decay else 0.0
+                    "weight_decay": backbone_weight_decay if decay else 0.0
                 })
     if classifier_decay:
         groups.append({

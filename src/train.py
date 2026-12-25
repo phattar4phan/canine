@@ -1,8 +1,9 @@
+import hashlib
 import logging
 import math
 import random
 import time
-
+from copy import deepcopy
 from pathlib import Path
 
 import torch
@@ -11,7 +12,8 @@ from tqdm import tqdm
 
 from checkpoint import save_training_checkpoint
 from config import Config, load_config
-from data import loaders
+from data import build_dataloaders, development_split
+from evaluate import evaluate
 from model import build_model, checkpoint, count_parameters
 from optim import build as build_optimizer
 from transforms import train_transform, val_transform
@@ -61,7 +63,7 @@ def _soft_cross_entropy(logits, targets, label_smoothing):
 
 def _mix_batch(images, labels, mixing, num_classes: int):
     targets = F.one_hot(labels, num_classes=num_classes).float()
-    if mixing.probability <= 0 or float(torch.rand(())) >= mixing.probability:
+    if len(labels) < 2 or mixing.probability <= 0 or float(torch.rand(())) >= mixing.probability:
         return images, targets
     
     use_cutmix = float(torch.rand(())) < 0.5
@@ -70,7 +72,7 @@ def _mix_batch(images, labels, mixing, num_classes: int):
         return images, targets
     
     lam = float(torch.distributions.Beta(alpha, alpha).sample())
-    permutation = torch.randperm(images.size(0), device=images.device)
+    permutation = torch.arange(len(labels), device=labels.device).roll(random.randrange(1, len(labels)))
     if not use_cutmix:
         mixed = lam * images + (1.0 - lam) * images[permutation]
         soft = lam * targets + (1.0 - lam) * targets[permutation]
@@ -91,55 +93,19 @@ def _mix_batch(images, labels, mixing, num_classes: int):
     
     return mixed, soft
 
-def _macro_f1(confusion):
-    tp = confusion.diag().float()
-    fp = confusion.sum(dim=0).float() - tp
-    fn = confusion.sum(dim=1).float() - tp
-    precision = torch.where(tp+fp > 0, tp / (tp+fp).clamp(min=1.0), torch.zeros_like(tp))
-    recall = torch.where(tp+fn > 0, tp/(tp+fn).clamp(min=1.0), torch.zeros_like(tp))
-    f1 = torch.where(precision + recall > 0, 2*precision*recall / (precision + recall).clamp(min=1e-12), torch.zeros_like(tp))
-    
-    return float(f1.mean())
-
-def _evaluate(model, loader, device, precision, num_classes):
-    model.eval()
-    loss_sum = 0.0
-    correct = 0
-    top5_correct = 0
-    total = 0
-    confusion = torch.zeros(num_classes, num_classes, dtype=torch.int64)
-    with torch.inference_mode():
-        for images, labels in loader:
-            images = images.to(device, non_blocking=True) # cpu for training is trash, and non_blocking to run asynchronously with pausing the main thread
-            labels = labels.to(device, non_blocking=True) # same for images.to()
-            with _autocast(precision, device):
-                logits = model(images)
-            
-            loss_sum += float(F.cross_entropy(logits.float(), labels, reduction="sum"))
-            correct += int((logits.argmax(dim=1) == labels).sum())
-            top5 = logits.topk(5, dim=1).indices
-            top5_correct += int((top5==labels.unsqueeze(1)).any(dim=1).sum())
-            indices = ((labels.cpu() * num_classes + logits.argmax(dim=1).cpu()))
-            confusion += torch.bincount(indices, minlength=num_classes * num_classes).reshape(num_classes, num_classes)
-            total += labels.size(0)
-
-    return {
-        "loss": loss_sum/total,
-        "top1": correct/total,
-        "top5": top5_correct/total,
-        "macro_f1": _macro_f1(confusion)
-    }
+@torch.no_grad()
+def _add_l2_sp(anchors, coefficient: float) -> None:
+    for parameter, initial in anchors:
+        if parameter.grad is not None:
+            parameter.grad.add_(parameter - initial, alpha=coefficient)
 
 def _schedules_backbone_lr(phase, epoch_index, phase_length):
-    if phase.lr_backbone_start <= phase.lr_backbone_end:
-        progress = (epoch_index + 1)/phase_length
-    else:
-        progress = epoch_index / max(1, phase_length-1)
+    progress = epoch_index / (phase_length - 1) if phase_length > 1 else 1.0
     
     cosine = 0.5 * (1.0 + math.cos(math.pi*progress)) # cosine annealing scheduler: n_t = n_min = (0.5(n_max - n_min)(1+cos(t/T(pi))))
     return phase.lr_backbone_end + (phase.lr_backbone_start - phase.lr_backbone_end) * cosine
 
-def training(config, manifest_path, device_name: str | None = None):
+def training(config: Config, manifest_path: Path, device_name: str | None = None):
     set_seed(config.training.seed)
     output_dir = config.paths.output
     output_dir.mkdir(parents=True, exist_ok=True)
@@ -150,7 +116,10 @@ def training(config, manifest_path, device_name: str | None = None):
     if (precision == "bf16" and device.type == "cuda" and not torch.cuda.is_bf16_supported()):
        precision = "fp16"
     
-    model = torch.compile(build_model(config.model).to(device))
+    train_records, val_records, classes = development_split(config, manifest_path)
+    manifest_sha256 = hashlib.sha256(manifest_path.read_bytes()).hexdigest()
+    model = build_model(config.model, classes).to(device)
+    forward = torch.compile(model) if device.type == "cuda" else model
     parameters_count = count_parameters(model)
     logger.info(
         "model=%s params=%d device=%s precision=%s",
@@ -163,49 +132,45 @@ def training(config, manifest_path, device_name: str | None = None):
     mean, std, interpolation, crop_pct = checkpoint(model)
     enabled_phases = [phase for phase in config.phases if phase.enabled]
     reference_lr = max(max(phase.lr_backbone_start, phase.lr_backbone_end) for phase in enabled_phases)
-    optimizer = build_optimizer(model, backbone_lr=reference_lr, classifier_lr=config.training.classifier_peak_lr, weight_decay=config.training.weight_decay)
+    optimizer = build_optimizer(model, backbone_lr=reference_lr, classifier_lr=config.training.classifier_peak_lr,
+                                weight_decay=config.training.weight_decay, backbone_weight_decay=config.training.backbone_weight_decay)
     base_lrs = [group["lr"] for group in optimizer.param_groups]
     scaler = torch.amp.GradScaler(device.type, enabled=(precision == "fp16"))
     
-    phase_loaders = []
-    total_batches = 0
-    for phase in enabled_phases:
-        train_tf = train_transform(
-            config.augmentation,
-            image_size=phase.image_size,
-            mean=mean,
-            std=std,
-            interpolation=interpolation
+    total_batches = sum(math.ceil(len(train_records) / p.batch_size) *
+                        (p.end_epoch - p.start_epoch + 1) for p in enabled_phases)
+    val_tf = val_transform(config.evaluation.image_size, mean, std, interpolation,
+                           crop_pct, crop_mode=config.evaluation.crop_mode)
+    anchors = [(p, p.detach().clone()) for name, p in model.named_parameters()
+               if config.training.l2_sp and not name.startswith("head.fc.") and p.ndim > 1]
+    ema = deepcopy(model).requires_grad_(False).eval()
+
+    def save(filename, epoch, phase, metrics):
+        save_training_checkpoint(
+            output_dir / filename, model_state=model.state_dict(), ema_state=ema.state_dict(),
+            optimizer_state=optimizer.state_dict(), scaler_state=scaler.state_dict(),
+            epoch=epoch, phase=phase, config=config, metrics=metrics,
+            classes=classes, manifest_sha256=manifest_sha256,
         )
-        val_tf = val_transform(
-            config.evaluation.image_size,
-            mean,
-            std,
-            interpolation,
-            crop_pct
-        )
-        phase_loader_pair = loaders(
-            config,
-            manifest_path,
-            train_transform=train_tf,
-            val_transform=val_tf,
-            batch_size=phase.batch_size
-        )
-        phase_loaders.append(phase_loader_pair)
-        total_batches += len(phase_loader_pair[0]) * (phase.end_epoch - phase.start_epoch + 1)
-        
-    trainable = [(name, parameter) for name, parameter in model.named_parameters() if parameter.requires_grad]
-    trainable_params = [parameter for _, parameter in trainable]
-    ema_shadow = [parameter.detach().clone() for parameter in trainable_params]
-    
-    best_top1 = -1.0
+
     batches_done = 0
-    training_start = time.monotonic()
-    last_val_top1 = None
-    last_val_loss = None
     
     for phase_index, phase in enumerate(enabled_phases):
-        train_loader, val_loader = phase_loaders[phase_index]
+        train_tf = train_transform(config.augmentation, image_size=phase.image_size,
+                                   mean=mean, std=std, interpolation=interpolation)
+        train_loader, val_loader = build_dataloaders(
+            train_records, val_records, train_transform=train_tf, val_transform=val_tf,
+            batch_size=phase.batch_size, num_workers=config.data.num_workers,
+            pin_memory=config.data.pin_memory, seed=config.training.seed + phase_index,
+        )
+        if phase_index == 0:
+            baseline = evaluate(ema, val_loader, device, config.model.num_classes)
+            best_top1 = last_val_top1 = baseline["top1"]
+            last_val_loss = baseline["loss"]
+            for filename in ("epoch0.pt", "best.pt"):
+                save(filename, 0, "initial", baseline)
+            logger.info("epoch=0 val_top1=%.2f%% val_loss=%.4f", best_top1 * 100, last_val_loss)
+            training_start = time.monotonic()
         phase_length = phase.end_epoch - phase.start_epoch + 1
         accumulation = phase.accumulation_steps(config.training.effective_batch_size)
         phase_best_top1 = -1.0
@@ -222,7 +187,7 @@ def training(config, manifest_path, device_name: str | None = None):
         for param_name, parameter in model.named_parameters():
             parameter.requires_grad = not (
                 phase.frozen_backbone
-                and not param_name.removeprefix("_orig_mod.").startswith("head.")
+                and not param_name.startswith("head.fc.")
             )
 
         for epoch_offset in range(phase_length):
@@ -238,7 +203,7 @@ def training(config, manifest_path, device_name: str | None = None):
             
             model.train()
             optimizer.zero_grad(set_to_none=True)
-            running_loss, running_correct, running_total, last_grad_norm = 0.0, 0, 0, 0.0
+            running_loss, running_correct, running_total = 0.0, 0.0, 0
             
             bar = tqdm(train_loader, total=len(train_loader), unit="batch", desc=f"epoch {epoch} {phase.name}")
             for step_index, (images, labels) in enumerate(bar):
@@ -246,33 +211,37 @@ def training(config, manifest_path, device_name: str | None = None):
                 labels = labels.to(device, non_blocking=True)
                 mixed, soft_targets = _mix_batch(images, labels, config.mixing, config.model.num_classes)
                 with _autocast(precision, device):
-                    logits = model(mixed)
+                    logits = forward(mixed)
                     per_sample = _soft_cross_entropy(logits, soft_targets, config.training.label_smoothing)
                 loss_sum = per_sample.sum()
                 if not torch.isfinite(loss_sum):
                     raise RuntimeError(f"non-finite loss at epoch {epoch} batch {step_index}")
                 window_start = (step_index // accumulation) * accumulation
-                window_size = min(accumulation, len(train_loader)-window_start)
-                scaler.scale(loss_sum/window_size).backward()
+                window_samples = min(config.training.effective_batch_size,
+                                     len(train_records) - window_start * phase.batch_size)
+                scaler.scale(loss_sum / window_samples).backward()
                 running_loss += float(loss_sum.detach())
-                running_correct += int((logits.argmax(dim=1) == labels).sum())
+                running_correct += float(soft_targets.gather(1, logits.argmax(1, keepdim=True)).sum())
                 running_total += labels.size(0)
                 batches_done += 1
                 
                 is_step_boundary = ((step_index+1) % accumulation == 0 or step_index == len(train_loader) - 1)
                 if is_step_boundary:
                     scaler.unscale_(optimizer)
-                    last_grad_norm = float(torch.nn.utils.clip_grad_norm_(model.parameters(), config.training.grad_clip))
+                    _add_l2_sp(anchors, config.training.l2_sp)
+                    torch.nn.utils.clip_grad_norm_(model.parameters(), config.training.grad_clip,
+                                                  error_if_nonfinite=not scaler.is_enabled())
+                    old_scale = scaler.get_scale()
                     scaler.step(optimizer)
                     scaler.update()
                     optimizer.zero_grad(set_to_none=True)
-                    decay = config.training.ema_decay
-                    for shadow, parameter in zip(ema_shadow, trainable_params):
-                        shadow.mul_(decay).add_(parameter.detach(), alpha=1.0-decay)
+                    if scaler.get_scale() >= old_scale:
+                        for shadow, parameter in zip(ema.parameters(), model.parameters(), strict=True):
+                            if parameter.requires_grad:
+                                shadow.lerp_(parameter.detach(), 1.0 - config.training.ema_decay)
                 
-                elasped_total = time.monotonic() - training_start
-                eta_seconds = (elasped_total * (total_batches/batches_done - 1.0) if batches_done else 0.0)
-                rate = batches_done / elasped_total if elasped_total > 0 else 0.0
+                elapsed_total = time.monotonic() - training_start
+                eta_seconds = elapsed_total * (total_batches/batches_done - 1.0)
                 progress = 100.0 * batches_done/total_batches
                 accuracy = 100.0 * running_correct/running_total
                 val_acc_text = ("n/a" if last_val_top1 is None else f"{100.0 * last_val_top1:.2f}%")
@@ -282,49 +251,33 @@ def training(config, manifest_path, device_name: str | None = None):
                     f"acc={accuracy:.2f}% val_acc={val_acc_text} "
                     f"loss={running_loss / running_total:.4f} "
                     f"val_loss={val_loss_text} "
-                    f"elapsed={_format_seconds(elasped_total)} "
+                    f"elapsed={_format_seconds(elapsed_total)} "
                     f"eta={_format_seconds(eta_seconds)} "
                 )
             bar.close()
             
-            backup = [parameter.detach().clone() for parameter in trainable_params]
-            for parameter, shadow in zip(trainable_params, ema_shadow):
-                parameter.data.copy_(shadow)
-            
-            val_metrics = _evaluate(model, val_loader, device, precision, config.model.num_classes)
-            for parameter, saved in zip(trainable_params, backup):
-                parameter.data.copy_(saved)
+            val_metrics = evaluate(ema, val_loader, device, config.model.num_classes)
                 
             last_val_top1 = val_metrics["top1"]
             last_val_loss = val_metrics["loss"]
             
-            if val_metrics["top1"] > phase_best_top1:
+            phase_improved = val_metrics["top1"] > phase_best_top1
+            if phase_improved:
                 phase_best_top1 = val_metrics["top1"]
                 patience_counter = 0
             else:
                 patience_counter += 1
             
-            ema_state = dict(model.state_dict())
-            for (name, _), shadow in zip(trainable, ema_shadow):
-                ema_state[name] = shadow.detach().clone()
-
-            checkpoint_args = {
-                "model_state": model.state_dict(),
-                "ema_state": ema_state,
-                "optimizer_state": optimizer.state_dict(),
-                "scaler_state": scaler.state_dict(),
-                "epoch": epoch,
-                "phase": phase.name,
-                "config": config,
-                "metrics": val_metrics,
-            }
-            save_training_checkpoint(output_dir/"latest.pt", **checkpoint_args)
+            save("latest.pt", epoch, phase.name, val_metrics)
+            if phase_improved:
+                save(f"best_{phase.name}.pt", epoch, phase.name, val_metrics)
             if val_metrics["top1"] > best_top1:
                 best_top1 = val_metrics["top1"]
-                save_training_checkpoint(output_dir/"best.pt", **checkpoint_args)
+                save("best.pt", epoch, phase.name, val_metrics)
                 logger.info("new_best epoch=%d val_top1=%.4f", epoch, best_top1)
 
-            if patience_counter >= config.training.early_stopping_patience:
+            if 0 < config.training.early_stopping_patience <= patience_counter:
+                total_batches -= (phase_length - epoch_offset - 1) * len(train_loader)
                 logger.info("early_stop phase=%s epoch=%d", phase.name, epoch)
                 break
     
@@ -336,7 +289,7 @@ def training(config, manifest_path, device_name: str | None = None):
 
 def main() -> None:
     config = load_config(Path("configs/baseline.toml"))
-    training(config, Path("manifests/train.csv"))
+    training(config, config.data.manifest)
 
 if __name__ == "__main__":
     main()

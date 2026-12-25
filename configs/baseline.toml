@@ -16,7 +16,7 @@ pin_memory = true
 [training]
 seed = 42
 effective_batch_size = 32
-classifier_peak_lr = 5e-4
+classifier_peak_lr = 1e-4
 weight_decay = 0.05
 label_smoothing = 0.05
 ema_decay = 0.999
@@ -43,37 +43,38 @@ random_erasing_p = 0.15
 image_size = 384
 
 [[phases]]
-name = "warmup"
+name = "linear_probe"
 start_epoch = 1
-end_epoch = 5
-image_size = 224
-batch_size = 4
-lr_backbone_start = 0.0
-lr_backbone_end = 5e-5
-
-[[phases]]
-name = "main"
-start_epoch = 6
-end_epoch = 40
+end_epoch = 3
 image_size = 224
 batch_size = 4
 lr_backbone_start = 5e-5
-lr_backbone_end = 1e-5
+lr_backbone_end = 5e-5
+frozen_backbone = true
+
+[[phases]]
+name = "main"
+start_epoch = 4
+end_epoch = 55
+image_size = 224
+batch_size = 4
+lr_backbone_start = 5e-5
+lr_backbone_end = 1e-6
 
 [[phases]]
 name = "high_resolution"
-start_epoch = 41
-end_epoch = 60
+start_epoch = 56
+end_epoch = 80
 image_size = 384
 batch_size = 2
-lr_backbone_start = 1e-5
+lr_backbone_start = 3e-5
 lr_backbone_end = 1e-6
 
 [[phases]]
 name = "refinement"
 enabled = false
-start_epoch = 61
-end_epoch = 70
+start_epoch = 81
+end_epoch = 90
 image_size = 384
 batch_size = 2
 lr_backbone_start = 1e-6

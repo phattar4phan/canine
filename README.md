@@ -5,6 +5,30 @@ I chose Standford Dogs because it has ~20k images of 120 different breeds of dog
 
 This is experimental btw. It should be fun to test its accuracy.
 
+<img src="./screenshot.png" alt="screenshot_example">
+
+## Setup
+```bash
+git clone https://github.com/phattar4phan/canine.git
+cd canine
+```
+
+## Training
+```bash
+uv sync # install required package
+uv run src/train.py # train
+uv run src/evaluate.py # evaluate
+uv run src/export.py # export
+```
+
+## Browser
+To run locally via browser run the following commands:
+```bash
+cd website/
+python3 -m http.server 8000
+```
+This will serve the webapp via port 8000, thats easy or you can visit https://canine.phattar4phan.workers.dev/ and it will run live. The model run is using vLLM/wasm so that's still local.
+
 ## Dataset
 Following https://vision.stanford.edu/aditya86/ImageNetDogs/:
 | Property | Value |

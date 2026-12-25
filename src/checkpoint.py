@@ -29,7 +29,12 @@ def save_training_checkpoint(
     phase: str,
     config: Config,
     metrics: dict[str, Any],
+    classes: list[str],
+    manifest_sha256: str,
 ) -> None:
+    settings = asdict(config)
+    settings["paths"] = {k: str(v) for k, v in settings["paths"].items()}
+    settings["data"]["manifest"] = str(config.data.manifest)
     payload = {
         "model": _strip_prefix(model_state),
         "ema": _strip_prefix(ema_state),
@@ -37,7 +42,9 @@ def save_training_checkpoint(
         "scaler": scaler_state,
         "epoch": epoch,
         "phase": phase,
-        "config": asdict(config),
+        "config": settings,
+        "classes": classes,
+        "manifest_sha256": manifest_sha256,
         "metrics": metrics,
         "python_rng_state": random.getstate(),
         "torch_rng_state": torch.get_rng_state(),
@@ -56,7 +63,8 @@ def load_training_checkpoint(
 ) -> dict[str, Any]:
     if weights not in {"ema", "model"}:
         raise ValueError("weights must be 'ema' or 'model'")
-    payload = torch.load(path, map_location=map_location, weights_only=False)
+    with torch.serialization.safe_globals([type(Path())]):
+        payload = torch.load(path, map_location=map_location, weights_only=True)
     if model is not None:
         state = payload.get(weights, payload.get("model"))
         if not isinstance(state, dict):
@@ -78,17 +86,18 @@ def save_weights_checkpoint(
 ) -> None:
     if weights not in {"ema", "model"}:
         raise ValueError("weights must be 'ema' or 'model'")
-    payload = torch.load(
-        source_path, map_location="cpu", weights_only=False
-    )
+    with torch.serialization.safe_globals([type(Path())]):
+        payload = torch.load(source_path, map_location="cpu", weights_only=True)
     state = payload.get(weights, payload.get("model"))
     if not isinstance(state, dict):
-        raise ValueError(f"checkpoint {source_path} has no {weights} weights")
+        raise TypeError(f"checkpoint {source_path} has no {weights} weights")
     stripped = {
         "model": _strip_prefix(state),
         "epoch": payload.get("epoch"),
         "phase": payload.get("phase"),
         "metrics": payload.get("metrics", {}),
+        "classes": payload.get("classes"),
+        "evaluation": payload.get("config", {}).get("evaluation"),
     }
     _atomic_save(stripped, destination_path)
 
@@ -102,17 +111,10 @@ def load_weights(
 ) -> dict[str, Any]:
     if weights not in {"ema", "model"}:
         raise ValueError("weights must be 'ema' or 'model'")
-    try:
-        payload = torch.load(
-            path, map_location=map_location, weights_only=True
-        )
-    except Exception as error:
-        raise ValueError(
-            f"checkpoint {path} is not weights-only safe; "
-            "create a stripped checkpoint with save_weights_checkpoint"
-        ) from error
+    with torch.serialization.safe_globals([type(Path())]):
+        payload = torch.load(path, map_location=map_location, weights_only=True)
     state = payload.get(weights, payload.get("model"))
     if not isinstance(state, dict):
-        raise ValueError(f"checkpoint {path} has no {weights} weights")
+        raise TypeError(f"checkpoint {path} has no {weights} weights")
     model.load_state_dict(state)
     return payload

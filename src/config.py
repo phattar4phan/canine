@@ -64,6 +64,7 @@ class PhaseConfig:
     lr_backbone_start: float
     lr_backbone_end: float
     enabled: bool = True
+    frozen_backbone: bool = False
     
     def accumulation_steps(self, effective_batch_size: int) -> int:
         if effective_batch_size % self.batch_size:
@@ -178,7 +179,8 @@ def load_config(path: str | Path) -> Config:
             batch_size=_value(phase, "batch_size", "phases"),
             lr_backbone_start=_value(phase, "lr_backbone_start", "phases"),
             lr_backbone_end=_value(phase, "lr_backbone_end", "phases"),
-            enabled=bool(phase.get("enabled", True))
+            enabled=bool(phase.get("enabled", True)),
+            frozen_backbone=bool(phase.get("frozen_backbone", False))
         )
         for phase in phases_raw
     )

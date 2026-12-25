@@ -218,7 +218,13 @@ def training(config, manifest_path, device_name: str | None = None):
             phase.image_size,
             phase.batch_size
         )
-        
+
+        for param_name, parameter in model.named_parameters():
+            parameter.requires_grad = not (
+                phase.frozen_backbone
+                and not param_name.removeprefix("_orig_mod.").startswith("head.")
+            )
+
         for epoch_offset in range(phase_length):
             epoch = phase.start_epoch + epoch_offset
             scheduled_lr = _schedules_backbone_lr(phase, epoch_offset, phase_length)

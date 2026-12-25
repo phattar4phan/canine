@@ -25,6 +25,7 @@ def build(model, *, backbone_lr, classifier_lr, weight_decay, layer_decay: float
     for name, parameter in model.named_parameters():
         if not parameter.requires_grad:
             continue
+        name = name.removeprefix("_orig_mod.")
         decay = parameter.ndim > 1 and not name.endswith(".bias")
         if name.startswith("head."):
             if decay:
